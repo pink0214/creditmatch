@@ -1,5 +1,5 @@
 const source = 'https://www.data.go.kr/data/15158666/openapi.do';
-const version = '3.0-diagnostic';
+const version = '4.0';
 
 const decode = s => s.replace(
   /&(?:amp|lt|gt|quot|apos);/g,
@@ -19,31 +19,34 @@ const field = (s, n) => decode(
   ))?.[1] || '').trim()
 );
 
+const normalize = s => s.replace(/\s/g, '');
+
 export async function onRequestGet({request, env}) {
   const reply = (data, status = 200) =>
     Response.json(data, {
       status,
       headers: {
-        'Cache-Control': 'no-store'
+        'Cache-Control':
+          status === 200 && data.majors?.length
+            ? 'public, max-age=3600'
+            : 'no-store'
       }
     });
 
-  const params = new URL(request.url).searchParams;
-  const university = params.get('university')?.trim();
-  const debug = params.get('debug') === '1';
+  const university = new URL(request.url)
+    .searchParams.get('university')?.trim();
 
   if (!university || university.length > 80)
-    return reply({error: '대학명 확인', version}, 400);
+    return reply({error: '대학명 확인'}, 400);
 
   if (!env.DATA_GO_KR_API_KEY)
-    return reply({error: '인증키 미설정', version}, 503);
+    return reply({error: '인증키 미설정'}, 503);
 
   try {
     const key = env.DATA_GO_KR_API_KEY;
     const majors = new Set();
-    const diagnostics = [];
 
-    for (let page = 1; page <= (debug ? 1 : 5); page++) {
+    for (let page = 1; page <= 10; page++) {
       const url = new URL(
         'https://apis.data.go.kr/B340014/SchoolMajorInfoService/getSchoolMajorInfo'
       );
@@ -61,77 +64,32 @@ export async function onRequestGet({request, env}) {
         signal: AbortSignal.timeout(10000)
       });
 
-      const xml = await response.text();
+      if (!response.ok)
+        throw Error('upstream');
 
+      const xml = await response.text();
       const code = field(xml, 'resultCode');
-      const totalCount = field(xml, 'totalCount');
+
+      if (code && !['00', '0', '0000'].includes(code))
+        throw Error('API error');
 
       const items = [...xml.matchAll(
         /<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi
       )].map(x => x[1]);
 
-      const fields = [...new Set(
-        [...xml.matchAll(/<([a-zA-Z_][\w:.-]*)\b[^>]*>/g)]
-          .map(x => x[1])
-      )];
-
-      if (debug) {
-        const samples = items.slice(0, 3).map(item => {
-          const result = {};
-
-          for (const name of fields) {
-            if (/key|token|secret|password|auth|url/i.test(name))
-              continue;
-
-            const value = field(item, name);
-
-            if (value && !value.includes('<')) {
-              result[name] = value
-                .split(key).join('[REDACTED]')
-                .slice(0, 150);
-            }
-          }
-
-          return result;
-        });
-
-        diagnostics.push({
-          page,
-          httpStatus: response.status,
-          resultCode: code,
-          totalCount,
-          itemCount: items.length,
-          xmlFields: fields,
-          samples
-        });
-
-        return reply({
-          version,
-          university,
-          diagnostics,
-          source
-        });
-      }
-
-      if (!response.ok)
-        throw Error('upstream');
-
-      if (code && !['00', '0', '0000'].includes(code))
-        throw Error('API error');
-
       for (const item of items) {
-        const school = field(item, 'SCHL_NM');
-        const major = field(item, 'SCSBJT_NM');
-        const degree = field(item, 'DEG_CRSE_CRS_NM');
-        const status = field(item, 'SCSBJT_STTS_NM');
+        const school = field(item, 'schlNm');
+        const major = field(item, 'korMjrNm');
+        const degree = field(item, 'pbnfDgriCrseDivNm');
+        const status = field(item, 'schlMjrStatNm');
 
-        if (
-          school.replace(/\s/g, '') !==
-            university.replace(/\s/g, '') ||
-          !major ||
-          /폐지|폐과/.test(status) ||
-          !/^학사$/.test(degree)
-        ) continue;
+        if (normalize(school) !== normalize(university))
+          continue;
+
+        if (!major) continue;
+        if (/폐지|폐과/.test(status)) continue;
+        if (!/학사/.test(degree)) continue;
+        if (/석사|박사/.test(degree)) continue;
 
         majors.add(major);
       }
