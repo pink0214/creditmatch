@@ -25,12 +25,15 @@ export async function onRequestGet({request,env}){
   for(let page=1;page<=5;page++){
    const url=new URL('https://apis.data.go.kr/B340014/SchoolMajorInfoService/getSchoolMajorInfo');
 
-   url.search=new URLSearchParams({
-    serviceKey:key.includes('%')?decodeURIComponent(key):key,
-    pageNo:String(page),
-    numOfRows:'1000',
-    SCHL_NM:university
-   });
+   url.search = new URLSearchParams({
+  serviceKey: key.includes('%')
+    ? decodeURIComponent(key)
+    : key,
+  pageNo: String(page),
+  numOfRows: '999',
+  svyYr: '2025',
+  schlKrnNm: university
+});
 
    const r=await fetch(url,{
     signal:AbortSignal.timeout(10000)
